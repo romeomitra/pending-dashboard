@@ -11,6 +11,10 @@
   let token=null,demo=null,data=null,filter='ALL',view=LS.get(VIEW_KEY)==='table'?'table':'cards',loading=false,registerBusy=false,ackBusy=false,epoch=0,installPrompt=null,reg=null,regPromise=null,pushBusy=false,pushConfirmed=false,activity=false;
   let observer=null,viewTimers=new Map(),viewQueue=new Map(),viewSent=new Set(),viewBusy=false,viewFlushTimer=null,ackTimer=null,viewDay='';
   let activityDay='',activityKind='daily',activityOffset=0,activitySerial=0,activityTotal=0;
+  // A shared operator's name and signed session exist in RAM only; never in localStorage.
+  let sharedType='',sharedLabel='',sharedLocation='',operatorSession='',operatorExpires=0,operatorBusy=false;
+  const isSharedType=t=>t==='TABLET'||t==='SCANNER';
+  const sharedLocked=()=>!!sharedType&&!operatorSession;
   const url=new URL(location.href),incoming=url.searchParams.get('d');
   if(incoming!==null){
     if(isToken(incoming)){token=incoming;LS.set(DEVICE_KEY,token);}
@@ -133,35 +137,77 @@
       registerBusy=false;pushBusy=false;$('registerBtn').disabled=false;text($('registerBtn'),'Get started · Enable alerts');renderPush();
     }
   }
+  function lockOperator(meta,reason,flush=false){
+    const wasLocked=sharedLocked();
+    if(meta?.device_type&&isSharedType(meta.device_type))sharedType=meta.device_type;
+    if(meta?.device_label)sharedLabel=meta.device_label;
+    if(meta?.location_filter)sharedLocation=meta.location_filter;
+    if(!sharedType)return;
+    if(flush&&viewQueue.size)void flushViews(); // Captures the current session before clearing it.
+    if(operatorSession||data||operatorBusy)epoch++;
+    operatorSession='';operatorExpires=0;data=null;activity=false;filter='ALL';viewDay='';
+    clearViewObserver();viewQueue.clear();viewSent.clear();
+    if(viewFlushTimer){clearTimeout(viewFlushTimer);viewFlushTimer=null}
+    if(ackTimer){clearTimeout(ackTimer);ackTimer=null}
+    if(!meta||!wasLocked||reason)$('operatorName').value='';$('records').replaceChildren();$('activityList').replaceChildren();
+    $('operatorDevice').textContent=[sharedLabel,sharedType,sharedLocation].filter(Boolean).join(' · ');
+    error(reason||'');render();
+  }
+  function applyDashboard(response){
+    if(!Array.isArray(response.rows)||!response.summary||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(response.date_key))throw new Error('Invalid dashboard response.');
+    if(isSharedType(response.device_type)){
+      if(!operatorSession)throw new Error('Operator session not confirmed.');
+      sharedType=response.device_type;sharedLabel=response.device_label;sharedLocation=response.location_filter;
+    }else{sharedType='';sharedLabel='';sharedLocation='';operatorSession='';operatorExpires=0;}
+    if(viewDay!==response.date_key){viewDay=response.date_key;clearViewObserver();viewQueue.clear();viewSent.clear()}
+    data=response;if(!data.can_manage_views)activity=false;
+    render();setSync(demo?'Demo':('Updated '+new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(data.generated_at))));
+    if(!demo)void checkPush();
+    scheduleSeen();
+  }
+  async function openOperator(e){
+    e.preventDefault();if(!sharedLocked()||!isToken(token)||operatorBusy||!visible())return;
+    const name=$('operatorName').value.trim();if(!name||name.length>80){error('Enter your name.');return}
+    const gen=epoch,d=token;let recheck=false;operatorBusy=true;$('operatorBtn').disabled=true;text($('operatorBtn'),'Opening…');error('');
+    try{
+      const r=await api('POST',{event:'start_operator_session',device_id:d,operator_name:name});
+      if(gen!==epoch||d!==token||!visible())return;
+      if(typeof r.operator_session!=='string'||!r.operator_session||!isSharedType(r.device_type)||!Number.isFinite(r.operator_expires_at))throw new Error('Operator session not confirmed.');
+      operatorSession=r.operator_session;operatorExpires=r.operator_expires_at;$('operatorName').value='';
+      try{applyDashboard(r)}catch(err){lockOperator(r,err.message||'Could not open dashboard.');}
+    }catch(err){
+      if(gen!==epoch)return;
+      if(err.code==='NOT_SHARED'){sharedType='';sharedLabel='';render();recheck=true}
+      else error(err.message||'Could not start your session. Please retry.');
+    }finally{operatorBusy=false;$('operatorBtn').disabled=false;text($('operatorBtn'),'Open dashboard');if(recheck)void refresh()}
+  }
   async function refresh(){
-    if(loading||(!token&&!demo))return;
+    if(loading||operatorBusy||(!token&&!demo))return;
+    if(operatorSession&&Date.now()>=operatorExpires){lockOperator(null,'Session expired. Enter your name again.');return}
     const gen=epoch;loading=true;$('refreshBtn').disabled=true;setSync('Refreshing…');error('');
     try{
-      const response=demo?demoData():await api('GET');
+      const response=demo?demoData():operatorSession?await api('POST',{event:'operator_dashboard',device_id:token,operator_session:operatorSession}):await api('GET');
       if(gen!==epoch)return;
-      if(!Array.isArray(response.rows)||!response.summary||!/^\d{4}-\d{2}-\d{2}$/.test(response.date_key))throw new Error('Invalid dashboard response.');
-      if(viewDay!==response.date_key){viewDay=response.date_key;clearViewObserver();viewQueue.clear();viewSent.clear()}
-      data=response;if(!data.can_manage_views)activity=false;
-      render();setSync(demo?'Demo':('Updated '+new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(data.generated_at))));
-      if(!demo)void checkPush();
-      scheduleSeen();
+      if(response.requires_operator===true&&isSharedType(response.device_type)){lockOperator(response);return}
+      applyDashboard(response);
     }catch(e){
       if(gen!==epoch)return;
-      if(e.code==='INVALID_DEVICE'||e.code==='UNAUTHORIZED'){data=null;activity=false;clearViewObserver();viewQueue.clear();render();error(e.message)}
+      if(e.code==='OPERATOR_REQUIRED'){if(sharedType){lockOperator(null,e.message)}else{data=null;render();error(e.message)}}
+      else if(e.code==='INVALID_DEVICE'||e.code==='UNAUTHORIZED'){data=null;activity=false;clearViewObserver();viewQueue.clear();operatorSession='';render();error(e.message)}
       else error(data?'Refresh failed. Showing last loaded records.':'Could not load dashboard. '+(e.name==='AbortError'?'Request timed out.':e.message));
       setSync('Not refreshed');
-    }finally{loading=false;$('refreshBtn').disabled=false;if(gen!==epoch)void refresh()}
+    }finally{loading=false;$('refreshBtn').disabled=false;if(gen!==epoch&&!sharedLocked()&&!operatorBusy&&token)void refresh()}
   }
   function renderSeen(){
-    const p=$('seenPill');p.className='status-pill '+(data?.seen_today?'seen':ackBusy?'pending':'');text(p,data?.seen_today?'Viewed today':ackBusy?'Recording view…':data?'Viewing':'Loading');show('seenPill',!!(token||demo));
+    const p=$('seenPill');p.className='status-pill '+(data?.seen_today?'seen':ackBusy?'pending':'');text(p,data?.seen_today?'Viewed today':ackBusy?'Recording view…':data?'Viewing':'Loading');show('seenPill',!!(token||demo)&&!sharedLocked());
   }
   function render(){
-    const connected=!!(token||demo);show('welcome',!connected);show('dashboard',connected);show('refreshBtn',connected);show('demoNotice',!!demo);
-    text($('identity'),data?data.user_name+' · '+data.location_filter:connected?'Connecting…':'Operations monitoring');
-    renderSeen();if(!connected){clearViewObserver();return}
+    const connected=!!(token||demo),locked=sharedLocked();show('welcome',!connected);show('operatorWelcome',connected&&locked);show('dashboard',connected&&!locked);show('refreshBtn',connected&&!locked);show('demoNotice',!!demo);show('switchOperator',connected&&!locked&&!!sharedType);
+    text($('identity'),data?data.user_name+' · '+data.location_filter:locked?'Shared device':connected?'Connecting…':'Operations monitoring');
+    renderSeen();if(!connected||locked){clearViewObserver();return}
     text($('dateLabel'),data?fmt(data.date_key):'—');const s=data?.summary||{};for(const [id,k] of [['cOverdue','overdue'],['cToday','today'],['cSoon','soon'],['cAll','total']])text($(id),s[k]||0);
     text($('pushText'),data?pendingPushText(s):'Daily pending alerts');
-    text($('deviceInfo'),data?'Device: '+data.device_label:'Device not connected');
+    text($('deviceInfo'),data?'Device: '+data.device_label+' · '+(data.device_type||'PERSONAL'):'Device not connected');
     const isAdmin=!!data?.can_manage_views;show('adminNav',isAdmin);if(!isAdmin)activity=false;
     show('dashboardContent',!activity);show('activityContent',activity);
     $('dashboardTab').classList.toggle('active',!activity);$('activityTab').classList.toggle('active',activity);
@@ -219,11 +265,11 @@
     const batch=Array.from(viewQueue.keys()).slice(0,10);viewBusy=true;
     let retry=false;
     try{
-      const r=await api('POST',{event:'request_views',device_id:d,views:batch});
+      const r=await api('POST',{event:'request_views',device_id:d,views:batch,operator_session:operatorSession||undefined});
       if(!r.recorded)throw new Error('View not confirmed');
       if(gen===epoch&&day===data?.date_key)for(const t of batch){viewQueue.delete(t);viewSent.add(t)}
     }catch(e){
-      if(gen===epoch){if(['INVALID_DEVICE','STALE_VIEW','INVALID_VIEW'].includes(e.code)){viewQueue.clear();void refresh()}else{retry=true;setSync('Views awaiting sync')}}
+      if(gen===epoch){if(e.code==='OPERATOR_REQUIRED'&&sharedType){lockOperator(null,e.message)}else if(['INVALID_DEVICE','STALE_VIEW','INVALID_VIEW'].includes(e.code)){viewQueue.clear();void refresh()}else{retry=true;setSync('Views awaiting sync')}}
     }finally{viewBusy=false;if(viewQueue.size)scheduleViewFlush(retry?8000:200)}
   }
   function scheduleSeen(){
@@ -234,11 +280,11 @@
     if(!isToken(token)||!data||data.seen_today||ackBusy||!visible()||data.date_key!==currentDay())return;
     const gen=epoch,day=data.date_key,d=token,ticket=data.receipt_token;ackBusy=true;renderSeen();
     try{
-      const r=await api('POST',{event:'ack_receipt',device_id:d,receipt_token:ticket});
+      const r=await api('POST',{event:'ack_receipt',device_id:d,receipt_token:ticket,operator_session:operatorSession||undefined});
       if(r.seen_today!==true||r.date_key!==day)throw new Error('View not confirmed.');
       if(gen===epoch&&data?.date_key===day)data.seen_today=true;
-    }catch(e){if(gen===epoch){if(e.code==='INVALID_DEVICE'){data=null;activity=false;render();error(e.message)}else if(['STALE_RECEIPT','INVALID_RECEIPT'].includes(e.code))void refresh();else setSync('View awaiting sync')}}
-    finally{ackBusy=false;if(gen===epoch)renderSeen()}
+    }catch(e){if(gen===epoch){if(e.code==='OPERATOR_REQUIRED'&&sharedType){lockOperator(null,e.message)}else if(e.code==='INVALID_DEVICE'){data=null;activity=false;operatorSession='';render();error(e.message)}else if(['STALE_RECEIPT','INVALID_RECEIPT'].includes(e.code))void refresh();else setSync('View awaiting sync')}}
+    finally{ackBusy=false;if(gen===epoch)renderSeen();else scheduleSeen()}
   }
   function setView(v){view=v;LS.set(VIEW_KEY,v);render()}
   function switchActivity(on){
@@ -254,7 +300,7 @@
     try{
       const r=await api('POST',{event:'admin_receipts',device_id:d,date_key:day,kind,offset,query});
       if(serial!==activitySerial||!activity||d!==token)return;
-      activityTotal=r.total;text($('activitySummary'),r.total+' '+(kind==='daily'?'dashboard opens':'request views')+' · '+r.users+' device'+(r.users===1?'':'s'));
+      activityTotal=r.total;text($('activitySummary'),r.total+' '+(kind==='daily'?'dashboard opens':'request views')+' · '+r.users+' name'+(r.users===1?'':'s')+' · '+(r.device_count??r.users)+' device'+((r.device_count??r.users)===1?'':'s'));
       const host=$('activityList');if(!r.items.length)host.append(node('div','empty','No recorded activity for this date.'));
       for(const a of r.items){const el=node('article','activity-row'),l=node('div'),right=node('div','right');l.append(node('strong','',a.user_name),node('div','muted',a.device_label));if(kind==='requests')l.append(node('div','',a.form),node('div','muted',a.location));else l.append(node('div','muted',a.total+' pending · '+a.overdue+' overdue · '+a.today+' today'));right.append(node('strong','',a.time));el.append(l,right);host.append(el)}
       text($('activityPage'),r.total?(offset+1)+'–'+Math.min(offset+r.page_size,r.total)+' of '+r.total:'0 records');
@@ -267,6 +313,7 @@
     const hint='Use your browser menu → Install app or Add to Home Screen. On iPhone/iPad use Share → Add to Home Screen, then open the installed app.';
     if(!token&&!demo)text($('registerHint'),hint);else notifyText(hint);
   }
+  $('operatorForm').addEventListener('submit',openOperator);$('switchOperator').addEventListener('click',()=>lockOperator(null,'',true));
   $('registerForm').addEventListener('submit',register);$('userName').value=LS.get(NAME_KEY)||'';
   $('connectExisting').addEventListener('click',()=>{
     if(token||demo||registerBusy)return;
@@ -293,14 +340,21 @@
     if(!confirm('Forget this device? Existing viewing activity is retained. Ask your administrator to deactivate the old registration.'))return;
     const d=token;epoch++;clearViewObserver();viewQueue.clear();viewSent.clear();
     try{if(isToken(d)){if(reg){const sub=await reg.pushManager.getSubscription();if(sub)await sub.unsubscribe()}await api('POST',{event:'unsubscribe_push',device_id:d})}}catch{}
-    LS.remove(DEVICE_KEY);LS.remove(BROWSER_KEY);LS.remove(NAME_KEY);LS.remove(WANT_KEY);token=null;demo=null;data=null;activity=false;pushConfirmed=false;filter='ALL';error('');render()
+    LS.remove(DEVICE_KEY);LS.remove(BROWSER_KEY);LS.remove(NAME_KEY);LS.remove(WANT_KEY);token=null;demo=null;data=null;activity=false;pushConfirmed=false;filter='ALL';sharedType='';sharedLabel='';sharedLocation='';operatorSession='';operatorExpires=0;error('');render()
   });
   window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e});$('installBtn').addEventListener('click',installationHelp);$('welcomeInstall').addEventListener('click',installationHelp);
   if('serviceWorker'in navigator&&window.isSecureContext){regPromise=navigator.serviceWorker.register('./sw.js').then(r=>{reg=r;return r});regPromise.catch(()=>notifyText('Service worker unavailable.'))}
   window.addEventListener('online',()=>{void refresh();scheduleViewFlush()});
   window.addEventListener('offline',()=>{setSync('Offline');if(token||demo)error('Offline. Viewing activity will synchronize when connected.')});
-  document.addEventListener('visibilitychange',()=>{if(visible()){if(token||demo){render();void refresh();scheduleSeen();scheduleViewFlush()}}else{clearViewObserver();if(viewQueue.size)void flushViews()}});
-  setInterval(()=>{if(visible()&&navigator.onLine){void refresh();scheduleViewFlush()}},Math.max(60000,Number(CFG.POLL_INTERVAL_MS)||120000));
+  document.addEventListener('visibilitychange',()=>{
+    if(visible()){if(token||demo){render();void refresh();scheduleSeen();scheduleViewFlush()}}
+    else if(sharedType){lockOperator(null,'',true)}
+    else{clearViewObserver();if(viewQueue.size)void flushViews()}
+  });
+  window.addEventListener('pagehide',()=>{if(sharedType)lockOperator(null,'',true)});
+  window.addEventListener('pageshow',e=>{if(e.persisted&&sharedType){lockOperator(null);void refresh()}});
+
+  setInterval(()=>{if(visible()&&navigator.onLine&&!sharedLocked()){void refresh();scheduleViewFlush()}},Math.max(60000,Number(CFG.POLL_INTERVAL_MS)||120000));
   // Keep install guidance focused on Apple mobile browsers; other devices still have install button.
   const apple=/iPhone|iPad|iPod/.test(navigator.userAgent||'')||(/Macintosh/.test(navigator.userAgent||'')&&(navigator.maxTouchPoints||0)>1);
   show('iosHint',apple&&!navigator.standalone&&!window.matchMedia?.('(display-mode: standalone)').matches);

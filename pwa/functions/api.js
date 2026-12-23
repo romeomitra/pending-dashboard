@@ -16,7 +16,7 @@ export async function onRequest(context) {
   }else{
     const raw=await request.text();if(raw.length>16000)return reply('INVALID_PAYLOAD','Request too large.',413);
     let body;try{body=JSON.parse(raw)}catch{return reply('INVALID_PAYLOAD','Expected JSON.')}
-    if(!body||!['register_device','ack_receipt','subscribe_push','unsubscribe_push','request_views','admin_receipts'].includes(body.event))return reply('INVALID_EVENT','Unsupported public event.');
+    if(!body||!['register_device','ack_receipt','subscribe_push','unsubscribe_push','request_views','admin_receipts','start_operator_session','operator_dashboard'].includes(body.event))return reply('INVALID_EVENT','Unsupported public event.');
     if(body.event==='register_device'){
       if(typeof body.user_name!=='string'||body.user_name.trim().length<1||body.user_name.length>80||typeof body.browser_key!=='string'||!/^[a-f0-9]{64}$/.test(body.browser_key))return reply('INVALID_REGISTRATION','Enter a valid name.');
       // No other fields are forwarded for public enrollment.

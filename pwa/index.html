@@ -45,8 +45,16 @@ details.drawer{background:#fff;border:1px solid var(--line);border-radius:11px;m
   <button class="secondary-link" id="welcomeInstall" type="button">Add to Home Screen</button>
   <p class="hint">Your name and dashboard/request views are recorded for operations monitoring.</p><details class="drawer"><summary>Already registered?</summary><label for="assignedLink">Private device link</label><input id="assignedLink" class="input" type="password" autocomplete="off" placeholder="Paste your assigned link"><div class="settings-actions"><button id="connectExisting" class="smallbtn" type="button">Connect device</button></div></details>
 </section>
+<section class="welcome hide" id="operatorWelcome" aria-labelledby="operatorTitle">
+  <img class="logo" src="./icons/icon-192.png" alt="">
+  <h2 id="operatorTitle">Who is using this device?</h2>
+  <p id="operatorDevice" class="muted"></p>
+  <p>Enter your name to view pending requests. Your name is recorded with viewing activity.</p>
+  <form id="operatorForm"><label for="operatorName">Your name</label><input class="input" id="operatorName" name="operator_name" maxlength="80" required autocomplete="off" placeholder="First and last name"><button class="primary" id="operatorBtn" type="submit">Open dashboard</button></form>
+  <p class="hint">This shared tablet or scanner asks for your name each time it opens. No password required.</p>
+</section>
 <section id="dashboard" class="hide">
-  <div class="intro"><div><h2>Daily overview</h2><div id="dateLabel" class="date-head">—</div></div><span class="sync" id="syncLabel" aria-live="polite"></span></div>
+  <div class="intro"><div><h2>Daily overview</h2><div id="dateLabel" class="date-head">—</div></div><div><button id="switchOperator" class="smallbtn hide" type="button">Change operator</button> <span class="sync" id="syncLabel" aria-live="polite"></span></div></div>
   <div id="demoNotice" class="notice hide">Demo mode — sample records only.</div>
   <nav id="adminNav" class="nav-tabs hide" aria-label="Dashboard sections"><button id="dashboardTab" class="active">Dashboard</button><button id="activityTab">Viewing activity</button></nav>
   <div id="dashboardContent">
