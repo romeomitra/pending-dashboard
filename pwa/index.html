@@ -63,7 +63,7 @@ details.drawer{background:#fff;border:1px solid var(--line);border-radius:11px;m
   </div>
   <section id="activityContent" class="hide">
     <div class="section-head"><h3>Viewing activity</h3></div>
-    <div class="activity-toolbar"><button class="smallbtn" id="prevDay" aria-label="Previous day">‹</button><input id="activityDate" class="input" inputmode="numeric" placeholder="DD-MM-YYYY" maxlength="10" aria-label="Activity date (DD-MM-YYYY)"><button class="smallbtn" id="nextDay" aria-label="Next day">›</button><button class="smallbtn primary" id="activityLoad">Load</button></div>
+    <div class="activity-toolbar"><button class="smallbtn" id="prevDay" aria-label="Previous day">‹</button><input id="activityDate" class="input" inputmode="text" placeholder="DD-MMM-YYYY" maxlength="11" autocomplete="off" aria-label="Activity date (DD-MMM-YYYY)"><button class="smallbtn" id="nextDay" aria-label="Next day">›</button><button class="smallbtn primary" id="activityLoad">Load</button></div>
     <div class="segmented activity-filters"><button id="dailyKind" class="segment active">Dashboard opens</button><button id="requestKind" class="segment">Requests viewed</button></div>
     <div class="activity-toolbar"><input id="activitySearch" class="input" style="width:min(100%,290px)" maxlength="80" placeholder="Search name or request" aria-label="Search viewing activity"><button class="smallbtn" id="activitySearchBtn">Search</button></div><p id="activitySummary" class="activity-summary"></p><div id="activityList" class="activity-list"></div>
     <div class="activity-footer"><button class="smallbtn" id="activityPrev" disabled>Previous</button><span class="muted" id="activityPage"></span><button class="smallbtn" id="activityNext" disabled>Next</button></div>

@@ -29,8 +29,9 @@
   function setSync(msg){text($('syncLabel'),msg)}
   function currentDay(){const d=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).reduce((o,p)=>(o[p.type]=p.value,o),{});return d.year+'-'+d.month+'-'+d.day}
   function addDays(key,n){return new Date(Date.parse(key+'T00:00:00Z')+n*86400000).toISOString().slice(0,10)}
-  function fmt(key){if(!/^\d{4}-\d{2}-\d{2}$/.test(key||''))return '—';const [y,m,d]=key.split('-');return d+'-'+m+'-'+y}
-  function parseDisplay(s){const m=/^(\d{2})-(\d{2})-(\d{4})$/.exec(s.trim());if(!m)return null;const k=m[3]+'-'+m[2]+'-'+m[1],d=new Date(k+'T00:00:00Z');return !isNaN(d.getTime())&&d.toISOString().slice(0,10)===k?k:null}
+  const MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  function fmt(key){if(!/^\d{4}-\d{2}-\d{2}$/.test(key||''))return '—';const [y,m,d]=key.split('-'),month=MONTHS[Number(m)-1];return month?d+'-'+month+'-'+y:'—'}
+  function parseDisplay(s){const m=/^(\d{2})-([A-Za-z]{3}|\d{2})-(\d{4})$/.exec(s.trim());if(!m)return null;const month=/^\d{2}$/.test(m[2])?Number(m[2]):MONTHS.findIndex(x=>x.toLowerCase()===m[2].toLowerCase())+1;if(month<1||month>12)return null;const k=m[3]+'-'+String(month).padStart(2,'0')+'-'+m[1],d=new Date(k+'T00:00:00Z');return !isNaN(d.getTime())&&d.toISOString().slice(0,10)===k?k:null}
   function rowDate(r){return fmt(r.required_date)}
   function relative(r){const d=r.days_left;return d===null?'No date':d<0?Math.abs(d)+'d overdue':d===0?'Due today':d===1?'Tomorrow':'In '+d+'d'}
   function demoData(){
@@ -260,7 +261,7 @@
       $('activityPrev').disabled=offset===0;$('activityNext').disabled=offset+r.page_size>=r.total;
     }catch(e){if(serial===activitySerial&&activity)text($('activitySummary'),e.message||'Activity unavailable')}
   }
-  function setActivityDay(day){if(!day){text($('activitySummary'),'Enter a valid date (DD-MM-YYYY).');return}activityDay=day;$('activityDate').value=fmt(day);activityOffset=0;void loadActivity()}
+  function setActivityDay(day){if(!day){text($('activitySummary'),'Enter a valid date (DD-MMM-YYYY).');return}activityDay=day;$('activityDate').value=fmt(day);activityOffset=0;void loadActivity()}
   function installationHelp(){
     if(installPrompt){void installPrompt.prompt();installPrompt=null;return}
     const hint='Use your browser menu → Install app or Add to Home Screen. On iPhone/iPad use Share → Add to Home Screen, then open the installed app.';
