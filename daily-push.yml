@@ -1,0 +1,37 @@
+name: Pending Dashboard morning push
+on:
+  schedule:
+    - cron: '7 22 * * *' # 06:07 Philippine time (UTC+8), next day
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Count eligible devices only
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: pending-dashboard-daily-push
+  cancel-in-progress: false
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+        working-directory: push
+      - name: Send or preview
+        working-directory: push
+        env:
+          GAS_WEB_APP_URL: ${{ secrets.GAS_WEB_APP_URL }}
+          PD_PUSH_SECRET: ${{ secrets.PD_PUSH_SECRET }}
+          VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then node send-daily.mjs --dry-run; else node send-daily.mjs; fi
