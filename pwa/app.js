@@ -11,7 +11,8 @@
   let token=null,demo=null,data=null,filter='ALL',view=LS.get(VIEW_KEY)==='table'?'table':'cards',loading=false,registerBusy=false,ackBusy=false,epoch=0,installPrompt=null,reg=null,regPromise=null,pushBusy=false,pushConfirmed=false,activity=false;
   let observer=null,viewTimers=new Map(),viewQueue=new Map(),viewSent=new Set(),viewBusy=false,viewFlushTimer=null,ackTimer=null,viewDay='';
   let activityDay='',activityKind='daily',activityOffset=0,activitySerial=0,activityTotal=0;
-  // A shared operator's name and signed session exist in RAM only; never in localStorage.
+  // Retain only the signed operator session in this app/tab's sessionStorage; never in localStorage.
+  const OPERATOR_KEY='pd.operator.session.v1';
   let sharedType='',sharedLabel='',sharedLocation='',operatorSession='',operatorExpires=0,operatorBusy=false;
   const isSharedType=t=>t==='TABLET'||t==='SCANNER';
   const sharedLocked=()=>!!sharedType&&!operatorSession;
@@ -25,6 +26,28 @@
   }else{
     const saved=LS.get(DEVICE_KEY);if(isToken(saved))token=saved;
     else if(url.searchParams.get('demo')==='1')demo='DEV-A';
+  }
+  function clearOperatorSession(){
+    operatorSession='';operatorExpires=0;
+    try{sessionStorage.removeItem(OPERATOR_KEY)}catch{}
+  }
+  function saveOperatorSession(){
+    if(!isToken(token)||!isSharedType(sharedType)||!operatorSession)return;
+    try{sessionStorage.setItem(OPERATOR_KEY,JSON.stringify({device:token,type:sharedType,label:sharedLabel,location:sharedLocation,session:operatorSession,expires:operatorExpires}))}catch{}
+  }
+  function restoreOperatorSession(){
+    // A normal new navigation (including a new tab copied from an opener) starts locked.
+    // Only a reload of this session may reuse the stored, still-unexpired signed token.
+    try{
+      const perf=window.performance,nav=perf?.getEntriesByType?.('navigation')?.[0]?.type||(perf?.navigation?.type===1?'reload':'navigate');
+      const saved=JSON.parse(sessionStorage.getItem(OPERATOR_KEY)||'null');
+      if(nav!=='reload'||!isToken(token)||!saved||saved.device!==token||!isSharedType(saved.type)||
+        typeof saved.session!=='string'||!saved.session||saved.session.length>1800||!Number.isFinite(saved.expires)||saved.expires<=Date.now()){
+        clearOperatorSession();return;
+      }
+      sharedType=saved.type;sharedLabel=String(saved.label||'');sharedLocation=String(saved.location||'');
+      operatorSession=saved.session;operatorExpires=saved.expires;
+    }catch{clearOperatorSession()}
   }
   function text(el,value){el.textContent=value??'';return el}
   function node(tag,cls,value){const el=document.createElement(tag);if(cls)el.className=cls;if(value!==undefined)text(el,value);return el}
@@ -145,7 +168,7 @@
     if(!sharedType)return;
     if(flush&&viewQueue.size)void flushViews(); // Captures the current session before clearing it.
     if(operatorSession||data||operatorBusy)epoch++;
-    operatorSession='';operatorExpires=0;data=null;activity=false;filter='ALL';viewDay='';
+    clearOperatorSession();data=null;activity=false;filter='ALL';viewDay='';
     clearViewObserver();viewQueue.clear();viewSent.clear();
     if(viewFlushTimer){clearTimeout(viewFlushTimer);viewFlushTimer=null}
     if(ackTimer){clearTimeout(ackTimer);ackTimer=null}
@@ -157,8 +180,8 @@
     if(!Array.isArray(response.rows)||!response.summary||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(response.date_key))throw new Error('Invalid dashboard response.');
     if(isSharedType(response.device_type)){
       if(!operatorSession)throw new Error('Operator session not confirmed.');
-      sharedType=response.device_type;sharedLabel=response.device_label;sharedLocation=response.location_filter;
-    }else{sharedType='';sharedLabel='';sharedLocation='';operatorSession='';operatorExpires=0;}
+      sharedType=response.device_type;sharedLabel=response.device_label;sharedLocation=response.location_filter;saveOperatorSession();
+    }else{sharedType='';sharedLabel='';sharedLocation='';clearOperatorSession();}
     if(viewDay!==response.date_key){viewDay=response.date_key;clearViewObserver();viewQueue.clear();viewSent.clear()}
     data=response;if(!data.can_manage_views)activity=false;
     render();setSync(demo?'Demo':('Updated '+new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(data.generated_at))));
@@ -171,13 +194,13 @@
     const gen=epoch,d=token;let recheck=false;operatorBusy=true;$('operatorBtn').disabled=true;text($('operatorBtn'),'Opening…');error('');
     try{
       const r=await api('POST',{event:'start_operator_session',device_id:d,operator_name:name});
-      if(gen!==epoch||d!==token||!visible())return;
+      if(gen!==epoch||d!==token)return;
       if(typeof r.operator_session!=='string'||!r.operator_session||!isSharedType(r.device_type)||!Number.isFinite(r.operator_expires_at))throw new Error('Operator session not confirmed.');
       operatorSession=r.operator_session;operatorExpires=r.operator_expires_at;$('operatorName').value='';
       try{applyDashboard(r)}catch(err){lockOperator(r,err.message||'Could not open dashboard.');}
     }catch(err){
       if(gen!==epoch)return;
-      if(err.code==='NOT_SHARED'){sharedType='';sharedLabel='';render();recheck=true}
+      if(err.code==='NOT_SHARED'){sharedType='';sharedLabel='';sharedLocation='';clearOperatorSession();render();recheck=true}
       else error(err.message||'Could not start your session. Please retry.');
     }finally{operatorBusy=false;$('operatorBtn').disabled=false;text($('operatorBtn'),'Open dashboard');if(recheck)void refresh()}
   }
@@ -193,7 +216,7 @@
     }catch(e){
       if(gen!==epoch)return;
       if(e.code==='OPERATOR_REQUIRED'){if(sharedType){lockOperator(null,e.message)}else{data=null;render();error(e.message)}}
-      else if(e.code==='INVALID_DEVICE'||e.code==='UNAUTHORIZED'){data=null;activity=false;clearViewObserver();viewQueue.clear();operatorSession='';render();error(e.message)}
+      else if(e.code==='INVALID_DEVICE'||e.code==='UNAUTHORIZED'){if(sharedType){lockOperator(null,e.message)}else{data=null;activity=false;clearViewObserver();viewQueue.clear();clearOperatorSession();render();error(e.message)}}
       else error(data?'Refresh failed. Showing last loaded records.':'Could not load dashboard. '+(e.name==='AbortError'?'Request timed out.':e.message));
       setSync('Not refreshed');
     }finally{loading=false;$('refreshBtn').disabled=false;if(gen!==epoch&&!sharedLocked()&&!operatorBusy&&token)void refresh()}
@@ -269,7 +292,7 @@
       if(!r.recorded)throw new Error('View not confirmed');
       if(gen===epoch&&day===data?.date_key)for(const t of batch){viewQueue.delete(t);viewSent.add(t)}
     }catch(e){
-      if(gen===epoch){if(e.code==='OPERATOR_REQUIRED'&&sharedType){lockOperator(null,e.message)}else if(['INVALID_DEVICE','STALE_VIEW','INVALID_VIEW'].includes(e.code)){viewQueue.clear();void refresh()}else{retry=true;setSync('Views awaiting sync')}}
+      if(gen===epoch){if(e.code==='OPERATOR_REQUIRED'&&sharedType){lockOperator(null,e.message)}else if(['INVALID_DEVICE','UNAUTHORIZED'].includes(e.code)&&sharedType){lockOperator(null,e.message)}else if(['INVALID_DEVICE','STALE_VIEW','INVALID_VIEW'].includes(e.code)){viewQueue.clear();void refresh()}else{retry=true;setSync('Views awaiting sync')}}
     }finally{viewBusy=false;if(viewQueue.size)scheduleViewFlush(retry?8000:200)}
   }
   function scheduleSeen(){
@@ -283,7 +306,7 @@
       const r=await api('POST',{event:'ack_receipt',device_id:d,receipt_token:ticket,operator_session:operatorSession||undefined});
       if(r.seen_today!==true||r.date_key!==day)throw new Error('View not confirmed.');
       if(gen===epoch&&data?.date_key===day)data.seen_today=true;
-    }catch(e){if(gen===epoch){if(e.code==='OPERATOR_REQUIRED'&&sharedType){lockOperator(null,e.message)}else if(e.code==='INVALID_DEVICE'){data=null;activity=false;operatorSession='';render();error(e.message)}else if(['STALE_RECEIPT','INVALID_RECEIPT'].includes(e.code))void refresh();else setSync('View awaiting sync')}}
+    }catch(e){if(gen===epoch){if(e.code==='OPERATOR_REQUIRED'&&sharedType){lockOperator(null,e.message)}else if(e.code==='INVALID_DEVICE'||e.code==='UNAUTHORIZED'){if(sharedType){lockOperator(null,e.message)}else{data=null;activity=false;clearOperatorSession();render();error(e.message)}}else if(['STALE_RECEIPT','INVALID_RECEIPT'].includes(e.code))void refresh();else setSync('View awaiting sync')}}
     finally{ackBusy=false;if(gen===epoch)renderSeen();else scheduleSeen()}
   }
   function setView(v){view=v;LS.set(VIEW_KEY,v);render()}
@@ -321,7 +344,7 @@
     if(!isToken(v)){try{const u=new URL(v);v=u.protocol==='https:'?u.searchParams.get('d'):null}catch{v=null}}
     if(!isToken(v)){error('Paste a valid private device link.');return}
     if(!LS.set(DEVICE_KEY,v)){error('Enable browser storage to connect this device.');return}
-    token=v;epoch++;render();void refresh();
+    token=v;clearOperatorSession();epoch++;render();void refresh();
   });
   $('filters').addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){filter=b.dataset.filter;render()}});
   $('cardsBtn').addEventListener('click',()=>setView('cards'));$('tableBtn').addEventListener('click',()=>setView('table'));$('refreshBtn').addEventListener('click',()=>activity?loadActivity():refresh());
@@ -340,7 +363,7 @@
     if(!confirm('Forget this device? Existing viewing activity is retained. Ask your administrator to deactivate the old registration.'))return;
     const d=token;epoch++;clearViewObserver();viewQueue.clear();viewSent.clear();
     try{if(isToken(d)){if(reg){const sub=await reg.pushManager.getSubscription();if(sub)await sub.unsubscribe()}await api('POST',{event:'unsubscribe_push',device_id:d})}}catch{}
-    LS.remove(DEVICE_KEY);LS.remove(BROWSER_KEY);LS.remove(NAME_KEY);LS.remove(WANT_KEY);token=null;demo=null;data=null;activity=false;pushConfirmed=false;filter='ALL';sharedType='';sharedLabel='';sharedLocation='';operatorSession='';operatorExpires=0;error('');render()
+    LS.remove(DEVICE_KEY);LS.remove(BROWSER_KEY);LS.remove(NAME_KEY);LS.remove(WANT_KEY);token=null;demo=null;data=null;activity=false;pushConfirmed=false;filter='ALL';sharedType='';sharedLabel='';sharedLocation='';clearOperatorSession();error('');render()
   });
   window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e});$('installBtn').addEventListener('click',installationHelp);$('welcomeInstall').addEventListener('click',installationHelp);
   if('serviceWorker'in navigator&&window.isSecureContext){regPromise=navigator.serviceWorker.register('./sw.js').then(r=>{reg=r;return r});regPromise.catch(()=>notifyText('Service worker unavailable.'))}
@@ -348,15 +371,16 @@
   window.addEventListener('offline',()=>{setSync('Offline');if(token||demo)error('Offline. Viewing activity will synchronize when connected.')});
   document.addEventListener('visibilitychange',()=>{
     if(visible()){if(token||demo){render();void refresh();scheduleSeen();scheduleViewFlush()}}
-    else if(sharedType){lockOperator(null,'',true)}
     else{clearViewObserver();if(viewQueue.size)void flushViews()}
   });
-  window.addEventListener('pagehide',()=>{if(sharedType)lockOperator(null,'',true)});
-  window.addEventListener('pageshow',e=>{if(e.persisted&&sharedType){lockOperator(null);void refresh()}});
+  // Reload and close cannot reliably be distinguished by pagehide. Leave sessionStorage
+  // untouched; a genuine new browsing session normally has none. Pause view tracking only.
+  window.addEventListener('pagehide',()=>{clearViewObserver();if(viewQueue.size)void flushViews()});
+  window.addEventListener('pageshow',e=>{if(e.persisted&&visible()&&(token||demo)){render();void refresh();scheduleSeen();scheduleViewFlush()}});
 
   setInterval(()=>{if(visible()&&navigator.onLine&&!sharedLocked()){void refresh();scheduleViewFlush()}},Math.max(60000,Number(CFG.POLL_INTERVAL_MS)||120000));
   // Keep install guidance focused on Apple mobile browsers; other devices still have install button.
   const apple=/iPhone|iPad|iPod/.test(navigator.userAgent||'')||(/Macintosh/.test(navigator.userAgent||'')&&(navigator.maxTouchPoints||0)>1);
   show('iosHint',apple&&!navigator.standalone&&!window.matchMedia?.('(display-mode: standalone)').matches);
-  render();if(token||demo)void refresh();
+  restoreOperatorSession();render();if(token||demo)void refresh();
 })();
