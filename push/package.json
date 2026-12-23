@@ -1,0 +1,9 @@
+{
+  "name":"pending-dashboard-push",
+  "version":"1.0.0",
+  "private":true,
+  "type":"module",
+  "scripts":{"keys":"node generate-keys.mjs","send":"node send-daily.mjs"},
+  "dependencies":{"web-push":"3.6.7"},
+  "engines":{"node":">=20"}
+}
